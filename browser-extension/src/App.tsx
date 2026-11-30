@@ -60,12 +60,13 @@ function App() {
          throw new Error("Could not read page content. Refresh the page and try again.");
       });
 
-      if (!response || !response.content) {
+      if (!response || (typeof response.content !== 'string' && !tab.url)) {
         throw new Error("No text content found on page.");
       }
 
-      const result = await analyze(response.content, 'content', {
+      const result = await analyze(response.content || '', 'content', {
         url: tab.url,
+        title: response.title || tab.title,
         bypassCache: true,
         requireReasoning: true
       });

@@ -132,6 +132,7 @@ export function buildCacheKey(params: {
   provider: string;
   language?: string;
   url?: string;
+  title?: string;
   requireReasoning?: boolean;
 }): string {
   const lang = (params.language || '').trim().toLowerCase();
@@ -161,7 +162,8 @@ export function buildCacheKey(params: {
     }
   }
 
-  return `content:${params.provider}:${mode}:${lang}:${normalizedUrl}:${hashContent(params.content)}`;
+  const hashInput = params.title ? `${params.title}\n${params.content}` : params.content;
+  return `content:${params.provider}:${mode}:${lang}:${normalizedUrl}:${hashContent(hashInput)}`;
 }
 
 export async function getCachedScan(key: string, now: number = Date.now()): Promise<AIResponse | null> {

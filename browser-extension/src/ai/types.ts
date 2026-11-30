@@ -19,6 +19,7 @@ export interface AIResponse {
 
 export interface AnalyzeOptions {
   url?: string;
+  title?: string;
   bypassCache?: boolean;
   requireReasoning?: boolean;
 }

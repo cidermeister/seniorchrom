@@ -396,6 +396,46 @@ describe('Decisions API Stage 1 screening', () => {
     assert.equal(calls[0].body.model, 'gemini-3.5-flash-lite');
     assert.equal(result.reasoning, 'Detailed reasoning requested directly.');
   });
+
+  it('includes URL, title, sparse-content fallback, and unfamiliar-domain safeguards in combined page scans', async () => {
+    const calls = installFetchMock((call) => {
+      if (call.url.endsWith('/decisions')) {
+        assert.ok(call.body.input.includes('Page URL: https://finch-agent.com/'));
+        assert.ok(call.body.input.includes('Page Title: Finch Agent — Workflow Automation'));
+        assert.ok(call.body.input.includes('(No readable body text extracted)'));
+        assert.ok(call.body.questions.is_suspicious.instructions.includes('"agent"'));
+        assert.ok(call.body.questions.risk_level.criteria[0].includes('unfamiliar'));
+        return makeJsonResponse({
+          answers: {
+            is_suspicious: { type: 'noul', noul: 0.72, confidence: 0.88 },
+            risk_level: { type: 'score', score: 2.1, confidence: 0.85 }
+          }
+        });
+      }
+
+      assert.ok(call.body.system_instruction.includes('UNFAMILIAR OR GENERIC DOMAINS ARE SAFE BY DEFAULT'));
+      assert.ok(call.body.input.includes('Page URL: "https://finch-agent.com/"'));
+      assert.ok(call.body.input.includes('Page Title: "Finch Agent — Workflow Automation"'));
+      assert.ok(call.body.input.includes('(No readable body text extracted)'));
+      return makeInteractionSuccessResponse(
+        call.body.model,
+        JSON.stringify({
+          isSuspicious: false,
+          score: 0.08,
+          reasoning: 'Software product site with no phishing or deception indicators.'
+        })
+      );
+    });
+
+    const result = await analyzeWithGemini('', 'content', DEFAULT_SETTINGS, {
+      url: 'https://finch-agent.com/',
+      title: 'Finch Agent — Workflow Automation'
+    });
+
+    assert.equal(calls.length, 2);
+    assert.equal(result.isSuspicious, false);
+    assert.equal(result.score, 0.08);
+  });
 });
 
 describe('Interactions API fallback pool & response parsing', () => {
@@ -720,6 +760,26 @@ describe('Caching and in-flight request deduplication', () => {
     });
     assert.equal(fetchCount, 3);
     assert.equal(fresh.reasoning, 'Scan #2');
+  });
+
+  it('differentiates content cache keys when page title differs on sparse pages', () => {
+    const keyOne = buildCacheKey({
+      type: 'content',
+      content: '',
+      provider: 'gemini',
+      language: 'en-US',
+      url: 'https://example.org/app',
+      title: 'Dashboard'
+    });
+    const keyTwo = buildCacheKey({
+      type: 'content',
+      content: '',
+      provider: 'gemini',
+      language: 'en-US',
+      url: 'https://example.org/app',
+      title: 'Sign in to Bank'
+    });
+    assert.notEqual(keyOne, keyTwo);
   });
 });
 

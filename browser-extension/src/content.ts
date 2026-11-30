@@ -13,7 +13,7 @@ const extractPageText = () => {
 // 1. Listen for manual page content extraction requests from popup
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.type === 'EXTRACT_PAGE_CONTENT') {
-    sendResponse({ content: extractPageText() });
+    sendResponse({ content: extractPageText(), title: document.title });
   } else if (message.type === 'SHOW_WARNING') {
       const event = new CustomEvent('scam-guard-warning', { detail: message.warning });
       window.dispatchEvent(event);
@@ -74,34 +74,25 @@ const initOverlay = async () => {
               const isWhitelisted = whitelist.includes(hostname);
 
               if (autoScanEnabled && !isWhitelisted) {
-                  let urlFlaggedSuspicious = false;
-                  let contentScanTimer: ReturnType<typeof setTimeout> | undefined;
-
-                  // Phase 2: Wait 1.5 seconds for React/SPA pages to render, then auto-scan content
-                  contentScanTimer = setTimeout(() => {
-                      if (urlFlaggedSuspicious) return;
+                  const sendPageScan = () => {
                       const textContent = extractPageText();
-                      if (textContent.length > 50) {
-                          chrome.runtime.sendMessage({ type: 'ANALYZE_CONTENT', url, content: textContent }, (response) => {
+                      chrome.runtime.sendMessage(
+                          { type: 'ANALYZE_PAGE', url, title: document.title, content: textContent },
+                          (response) => {
                               if (response && response.isSuspicious) {
                                   const warningData = { url, ...response, timestamp: Date.now() };
                                   window.dispatchEvent(new CustomEvent('scam-guard-warning', { detail: warningData }));
                               }
-                          });
-                      }
-                  }, 1500);
-
-                  // Phase 1: Scan URL Intent Immediately
-                  chrome.runtime.sendMessage({ type: 'ANALYZE_URL', url }, (response) => {
-                      if (response && response.isSuspicious) {
-                          urlFlaggedSuspicious = true;
-                          if (contentScanTimer) {
-                              clearTimeout(contentScanTimer);
                           }
-                          const warningData = { url, ...response, timestamp: Date.now() };
-                          window.dispatchEvent(new CustomEvent('scam-guard-warning', { detail: warningData }));
-                      }
-                  });
+                      );
+                  };
+
+                  if (document.readyState === 'complete' && extractPageText().length > 200) {
+                      sendPageScan();
+                  } else {
+                      // Wait 1.5 seconds for React/SPA pages to render before running the combined scan
+                      setTimeout(sendPageScan, 1500);
+                  }
               }
           });
       }

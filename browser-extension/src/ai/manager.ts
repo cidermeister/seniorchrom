@@ -57,7 +57,7 @@ async function executeAndCache(
   } else if (settings.provider === 'gemini') {
     result = await analyzeWithGemini(content, type, settings, options);
   } else {
-    result = await analyzeWithCloud(content, type, settings);
+    result = await analyzeWithCloud(content, type, settings, options);
   }
 
   const finalResult = applyThreshold(result, settings.warningThreshold);
@@ -77,6 +77,7 @@ export async function analyze(
     provider: settings.provider,
     language: settings.language,
     url: options?.url,
+    title: options?.title,
     requireReasoning: options?.requireReasoning
   });
 

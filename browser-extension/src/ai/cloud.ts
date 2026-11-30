@@ -1,12 +1,20 @@
-import type { AIResponse, AISettings } from './types';
+import type { AIResponse, AISettings, AnalyzeOptions } from './types';
 import { SYSTEM_PROMPT, getUrlPrompt, getContentPrompt } from './prompts';
 
-export async function analyzeWithCloud(content: string, type: 'url' | 'content', settings: AISettings): Promise<AIResponse> {
+export async function analyzeWithCloud(
+  content: string,
+  type: 'url' | 'content',
+  settings: AISettings,
+  options?: AnalyzeOptions
+): Promise<AIResponse> {
   if (!settings.cloudApiUrl) {
     throw new Error("Cloud API URL is not configured. Please add an API URL in settings.");
   }
 
-  const promptText = type === 'url' ? getUrlPrompt(content, settings.language) : getContentPrompt(content, settings.language);
+  const promptText =
+    type === 'url'
+      ? getUrlPrompt(content, settings.language)
+      : getContentPrompt(content, settings.language, options?.url, options?.title);
 
   // Normalize LMStudio / OpenAI endpoint
   // Handles http://localhost:1234 or http://localhost:1234/

@@ -5,7 +5,8 @@ function handleBackgroundAnalysis(
   content: string,
   url: string,
   tabId: number | undefined,
-  sendResponse: (response: unknown) => void
+  sendResponse: (response: unknown) => void,
+  title?: string
 ) {
   chrome.storage.local.get(['whitelist'], (storageResult) => {
     const whitelist: string[] = Array.isArray(storageResult.whitelist) ? storageResult.whitelist : [];
@@ -28,6 +29,7 @@ function handleBackgroundAnalysis(
 
     analyze(content, type, {
       url,
+      title,
       bypassCache: false,
       requireReasoning: false
     })
@@ -71,6 +73,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
   }
 
+  // Handle combined page analysis requests (URL + title + content)
+  if (message.type === 'ANALYZE_PAGE') {
+      handleBackgroundAnalysis(
+          'content',
+          message.content || '',
+          message.url,
+          sender.tab?.id,
+          sendResponse,
+          message.title
+      );
+      return true;
+  }
+
   // Handle URL intent analysis requests
   if (message.type === 'ANALYZE_URL') {
       handleBackgroundAnalysis('url', message.url, message.url, sender.tab?.id, sendResponse);
@@ -79,7 +94,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // Handle Content analysis requests (Deep Scan)
   if (message.type === 'ANALYZE_CONTENT') {
-      handleBackgroundAnalysis('content', message.content, message.url, sender.tab?.id, sendResponse);
+      handleBackgroundAnalysis('content', message.content, message.url, sender.tab?.id, sendResponse, message.title);
       return true;
   }
 

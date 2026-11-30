@@ -220,7 +220,8 @@ export async function screenWithDecisionsApi(
   content: string,
   type: 'url' | 'content',
   apiKey: string,
-  url?: string
+  url?: string,
+  title?: string
 ): Promise<DecisionScreeningResult> {
   const startedAt = Date.now();
   const response = await fetch('https://generativelanguage.googleapis.com/v1beta/decisions', {
@@ -231,7 +232,7 @@ export async function screenWithDecisionsApi(
     },
     body: JSON.stringify({
       model: DECISION_MODEL,
-      input: getDecisionInput(content, type, url),
+      input: getDecisionInput(content, type, url, title),
       questions: getDecisionQuestions(type)
     }),
     signal: createTimeoutSignal(DECISION_TIMEOUT_MS)
@@ -334,12 +335,18 @@ export async function analyzeWithGemini(
   const promptText =
     type === 'url'
       ? getUrlPrompt(content, settings.language)
-      : getContentPrompt(content, settings.language, options?.url);
+      : getContentPrompt(content, settings.language, options?.url, options?.title);
 
   if (!options?.requireReasoning && !(await isModelCoolingDown(DECISION_MODEL))) {
     let screening: DecisionScreeningResult | null = null;
     try {
-      screening = await screenWithDecisionsApi(content, type, apiKey, options?.url);
+      screening = await screenWithDecisionsApi(
+        content,
+        type,
+        apiKey,
+        options?.url,
+        options?.title
+      );
     } catch (err) {
       console.warn(`Decisions API screening error (${DECISION_MODEL}):`, err);
     }

@@ -109,7 +109,7 @@ export async function analyzeWithNano(
     const basePrompt =
       type === 'url'
         ? getUrlPrompt(content, settings?.language)
-        : getContentPrompt(content, settings?.language, options?.url);
+        : getContentPrompt(content, settings?.language, options?.url, options?.title);
 
     let resultString: string;
     if (nanoSessionSupportsConstraint) {
