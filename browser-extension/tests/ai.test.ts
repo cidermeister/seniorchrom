@@ -46,6 +46,7 @@ const {
   clearInFlightRequestsForTests
 } = await import('../src/ai/manager.ts');
 const {
+  CONFIG_ERROR_COOLDOWN_MS,
   COOLDOWN_STORAGE_KEY,
   DAILY_QUOTA_COOLDOWN_MS,
   NOT_FOUND_COOLDOWN_MS,
@@ -250,10 +251,32 @@ describe('Decisions API Stage 1 screening', () => {
     assert.equal(calls.length, 2);
     assert.ok(calls[0].url.endsWith('/v1beta/decisions'));
     assert.equal(calls[1].url, INTERACTIONS_ENDPOINT);
-    assert.equal(calls[1].body.model, 'gemma-4-26b-a4b-it');
+    assert.equal(calls[1].body.model, 'gemini-3.5-flash-lite');
     assert.equal(result.isSuspicious, true);
     assert.equal(result.score, 0.91);
     assert.equal(result.reasoning, 'Lookalike banking domain requesting login credentials.');
+  });
+
+  it('keeps legitimate-but-salesy Stage 1 result without escalating to Stage 2', async () => {
+    const calls = installFetchMock(() =>
+      makeJsonResponse({
+        answers: {
+          is_suspicious: { type: 'noul', noul: 0.15, confidence: 0.9 },
+          risk_level: { type: 'score', score: 1.5, confidence: 0.9 }
+        }
+      })
+    );
+
+    const result = await analyzeWithGemini(
+      'Flash sale! 40% off all accessories today.',
+      'content',
+      DEFAULT_SETTINGS,
+      { url: 'https://legit-store.example.com/deals' }
+    );
+
+    assert.equal(calls.length, 1);
+    assert.equal(result.isSuspicious, false);
+    assert.equal(result.score, 0.325);
   });
 
   it('escalates borderline low-confidence Decisions API result to Stage 2', async () => {
@@ -346,7 +369,7 @@ describe('Decisions API Stage 1 screening', () => {
     // Second call skips cooled-down gemini-decision-1 and goes straight to Stage 2
     assert.equal(calls.length, 3);
     assert.equal(calls[2].url, INTERACTIONS_ENDPOINT);
-    assert.equal(calls[2].body.model, 'gemma-4-26b-a4b-it');
+    assert.equal(calls[2].body.model, 'gemini-3.5-flash-lite');
   });
 
   it('skips Stage 1 when requireReasoning is true', async () => {
@@ -370,7 +393,7 @@ describe('Decisions API Stage 1 screening', () => {
 
     assert.equal(calls.length, 1);
     assert.equal(calls[0].url, INTERACTIONS_ENDPOINT);
-    assert.equal(calls[0].body.model, 'gemma-4-26b-a4b-it');
+    assert.equal(calls[0].body.model, 'gemini-3.5-flash-lite');
     assert.equal(result.reasoning, 'Detailed reasoning requested directly.');
   });
 });
@@ -402,7 +425,7 @@ describe('Interactions API fallback pool & response parsing', () => {
     assert.equal(calls.length, GENERATIVE_MODELS.length);
     assert.equal(result.reasoning, 'Handled by Gemini 4 Hydrogen.');
 
-    const [moeCall, denseCall, flash35Call, flash31Call, hydrogenCall] = calls;
+    const [flash35Call, flash31Call, moeCall, denseCall, hydrogenCall] = calls;
 
     for (const call of calls) {
       assert.equal(call.url, INTERACTIONS_ENDPOINT);
@@ -416,17 +439,17 @@ describe('Interactions API fallback pool & response parsing', () => {
       assert.deepEqual(call.body.response_format.schema, AI_RESPONSE_JSON_SCHEMA);
     }
 
+    assert.equal('temperature' in flash35Call.body.generation_config, false);
+    assert.equal(flash35Call.body.generation_config.thinking_level, 'minimal');
+
+    assert.equal(flash31Call.body.generation_config.temperature, 0.1);
+    assert.equal(flash31Call.body.generation_config.thinking_level, 'minimal');
+
     assert.equal(moeCall.body.generation_config.temperature, 0.1);
     assert.equal(moeCall.body.generation_config.thinking_level, 'minimal');
 
     assert.equal(denseCall.body.generation_config.temperature, 0.1);
     assert.equal(denseCall.body.generation_config.thinking_level, 'minimal');
-
-    assert.equal('temperature' in flash35Call.body.generation_config, false);
-    assert.equal(flash35Call.body.generation_config.thinking_level, 'minimal');
-
-    assert.equal(flash31Call.body.generation_config.temperature, 0.1);
-    assert.equal('thinking_level' in flash31Call.body.generation_config, false);
 
     assert.equal('temperature' in hydrogenCall.body.generation_config, false);
     assert.equal(hydrogenCall.body.generation_config.thinking_level, 'low');
@@ -463,16 +486,16 @@ describe('Interactions API fallback pool & response parsing', () => {
     );
 
     const calls = installFetchMock((call) => {
-      if (call.body.model === 'gemma-4-26b-a4b-it') {
+      if (call.body.model === 'gemini-3.5-flash-lite') {
         return makeJsonResponse({
           status: 'failed',
           error: { message: 'Temporary execution error' }
         });
       }
 
-      if (call.body.model === 'gemma-4-31b-it') {
+      if (call.body.model === 'gemini-3.1-flash-lite') {
         return makeInteractionSuccessResponse(
-          'gemma-4-31b-it',
+          'gemini-3.1-flash-lite',
           'Sorry, I cannot output JSON right now.'
         );
       }
@@ -496,8 +519,8 @@ describe('Interactions API fallback pool & response parsing', () => {
     );
 
     assert.equal(calls.length, 3);
-    assert.equal(calls[1].body.model, 'gemma-4-31b-it');
-    assert.equal(calls[2].body.model, 'gemini-3.5-flash-lite');
+    assert.equal(calls[1].body.model, 'gemini-3.1-flash-lite');
+    assert.equal(calls[2].body.model, 'gemma-4-26b-a4b-it');
     assert.equal(result.isSuspicious, false);
     assert.equal(result.score, 0.08);
     assert.equal(result.reasoning, 'Parsed after skipping thought step and earlier failures.');
@@ -528,16 +551,36 @@ describe('Rate-limit cooldown tracking', () => {
     const overloadUntil = await markModelUnavailable('gemma-4-31b-it', 503, null, 'Overloaded', now);
     assert.equal(overloadUntil, now + OVERLOAD_COOLDOWN_MS);
 
+    const configUntil = await markModelUnavailable(
+      'gemma-4-26b-a4b-it-custom',
+      400,
+      null,
+      'Thinking level is not supported for this model',
+      now
+    );
+    assert.equal(configUntil, now + CONFIG_ERROR_COOLDOWN_MS);
+
+    const safetyResult = await markModelUnavailable(
+      'gemini-3.5-flash-lite',
+      400,
+      null,
+      'Request blocked due to prohibited_content safety policy',
+      now
+    );
+    assert.equal(safetyResult, 0);
+
     assert.ok(storageStore[COOLDOWN_STORAGE_KEY]);
 
     resetRateLimitStateForTests();
     assert.equal(await getModelCooldownUntil('gemma-4-26b-a4b-it', now + 1000), rpdUntil);
     assert.equal(await getModelCooldownUntil('gemini-3.1-flash-lite', now + 1000), notFoundUntil);
+    assert.equal(await getModelCooldownUntil('gemma-4-26b-a4b-it-custom', now + 1000), configUntil);
+    assert.equal(await getModelCooldownUntil('gemini-3.5-flash-lite', now + 1000), 0);
   });
 
   it('skips cooling-down models on subsequent calls and probes only soonest-expiring when all cool down', async () => {
     const calls = installFetchMock((call) => {
-      if (call.body.model === 'gemma-4-26b-a4b-it') {
+      if (call.body.model === 'gemini-3.5-flash-lite') {
         return makeJsonResponse(
           { error: { message: 'Please retry in 30s.' } },
           429,
@@ -557,12 +600,12 @@ describe('Rate-limit cooldown tracking', () => {
 
     await analyzeWithGemini('https://site1.example', 'url', DEFAULT_SETTINGS, { requireReasoning: true });
     assert.equal(calls.length, 2);
-    assert.equal(calls[0].body.model, 'gemma-4-26b-a4b-it');
-    assert.equal(calls[1].body.model, 'gemma-4-31b-it');
+    assert.equal(calls[0].body.model, 'gemini-3.5-flash-lite');
+    assert.equal(calls[1].body.model, 'gemini-3.1-flash-lite');
 
     await analyzeWithGemini('https://site2.example', 'url', DEFAULT_SETTINGS, { requireReasoning: true });
     assert.equal(calls.length, 3);
-    assert.equal(calls[2].body.model, 'gemma-4-31b-it');
+    assert.equal(calls[2].body.model, 'gemini-3.1-flash-lite');
 
     resetRateLimitStateForTests();
     const t0 = Date.now();

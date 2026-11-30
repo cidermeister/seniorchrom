@@ -17,6 +17,8 @@ import {
 export const DECISION_MODEL = 'gemini-decision-1';
 export const INTERACTIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1/interactions';
 export const INTERACTIONS_API_REVISION = '2026-05-20';
+export const DECISION_TIMEOUT_MS = 4_000;
+export const GENERATIVE_TIMEOUT_MS = 10_000;
 
 export interface GenerativeModelConfig {
   id: string;
@@ -25,10 +27,10 @@ export interface GenerativeModelConfig {
 }
 
 export const GENERATIVE_MODELS: readonly GenerativeModelConfig[] = [
+  { id: 'gemini-3.5-flash-lite', supportsTemperature: false, thinkingLevel: 'minimal' },
+  { id: 'gemini-3.1-flash-lite', supportsTemperature: true, thinkingLevel: 'minimal' },
   { id: 'gemma-4-26b-a4b-it', supportsTemperature: true, thinkingLevel: 'minimal' },
   { id: 'gemma-4-31b-it', supportsTemperature: true, thinkingLevel: 'minimal' },
-  { id: 'gemini-3.5-flash-lite', supportsTemperature: false, thinkingLevel: 'minimal' },
-  { id: 'gemini-3.1-flash-lite', supportsTemperature: true },
   { id: 'gemini-4-hydrogen', supportsTemperature: false, thinkingLevel: 'low' }
 ];
 
@@ -75,6 +77,12 @@ interface DecisionsApiResponse {
 
 function clamp01(value: number): number {
   return Math.min(1, Math.max(0, value));
+}
+
+function createTimeoutSignal(timeoutMs: number): AbortSignal | undefined {
+  return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+    ? AbortSignal.timeout(timeoutMs)
+    : undefined;
 }
 
 async function buildHttpError(response: Response, modelId: string, prefix: string): Promise<Error> {
@@ -214,6 +222,7 @@ export async function screenWithDecisionsApi(
   apiKey: string,
   url?: string
 ): Promise<DecisionScreeningResult> {
+  const startedAt = Date.now();
   const response = await fetch('https://generativelanguage.googleapis.com/v1beta/decisions', {
     method: 'POST',
     headers: {
@@ -224,7 +233,8 @@ export async function screenWithDecisionsApi(
       model: DECISION_MODEL,
       input: getDecisionInput(content, type, url),
       questions: getDecisionQuestions(type)
-    })
+    }),
+    signal: createTimeoutSignal(DECISION_TIMEOUT_MS)
   });
 
   if (!response.ok) {
@@ -245,6 +255,7 @@ export async function screenWithDecisionsApi(
   }
 
   await clearModelCooldown(DECISION_MODEL);
+  console.debug(`[James AI] Stage 1 (${DECISION_MODEL}) completed in ${Date.now() - startedAt}ms`);
 
   const noulScore = clamp01(isSuspiciousAns.noul);
   const rubricScore = clamp01(riskLevelAns.score / 3);
@@ -271,6 +282,7 @@ async function analyzeWithGenerativePool(promptText: string, apiKey: string): Pr
   let lastError: unknown;
 
   for (const model of modelsToTry) {
+    const startedAt = Date.now();
     try {
       const response = await fetch(INTERACTIONS_ENDPOINT, {
         method: 'POST',
@@ -279,7 +291,8 @@ async function analyzeWithGenerativePool(promptText: string, apiKey: string): Pr
           'x-goog-api-key': apiKey,
           'Api-Revision': INTERACTIONS_API_REVISION
         },
-        body: JSON.stringify(buildInteractionPayload(model, promptText))
+        body: JSON.stringify(buildInteractionPayload(model, promptText)),
+        signal: createTimeoutSignal(GENERATIVE_TIMEOUT_MS)
       });
 
       if (!response.ok) {
@@ -291,6 +304,7 @@ async function analyzeWithGenerativePool(promptText: string, apiKey: string): Pr
       const parsed = parseAIResponseJson(resultString);
 
       await clearModelCooldown(model.id);
+      console.debug(`[James AI] Stage 2 (${model.id}) completed in ${Date.now() - startedAt}ms`);
       return parsed;
     } catch (err) {
       console.warn(`Gemini Fetch Error for model ${model.id}:`, err);
@@ -334,9 +348,8 @@ export async function analyzeWithGemini(
       const { screeningScore, noulScore, rubricScore, minConfidence } = screening;
       const shouldEscalate =
         screeningScore >= threshold ||
-        noulScore >= threshold ||
-        rubricScore >= threshold ||
-        (minConfidence < 0.7 && screeningScore >= Math.max(0.25, threshold - 0.15));
+        Math.max(noulScore, rubricScore) >= Math.max(threshold + 0.15, 0.65) ||
+        (minConfidence < 0.65 && screeningScore >= Math.max(0.3, threshold - 0.1));
 
       if (!shouldEscalate) {
         return {

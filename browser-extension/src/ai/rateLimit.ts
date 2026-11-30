@@ -3,6 +3,7 @@ export const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 65_000;
 export const DAILY_QUOTA_COOLDOWN_MS = 15 * 60_000;
 export const OVERLOAD_COOLDOWN_MS = 30_000;
 export const NOT_FOUND_COOLDOWN_MS = 60 * 60_000;
+export const CONFIG_ERROR_COOLDOWN_MS = 15 * 60_000;
 
 const MIN_RETRY_AFTER_MS = 15_000;
 const MAX_RETRY_AFTER_MS = 900_000;
@@ -122,6 +123,16 @@ export function isDailyQuotaError(errorMessage?: string): boolean {
   );
 }
 
+export function isModelConfigError(errorMessage?: string): boolean {
+  if (!errorMessage) return false;
+  if (/safety|prohibited_content|blocklist|content_blocked|image_safety/i.test(errorMessage)) {
+    return false;
+  }
+  return /not supported|invalid[_ ]argument|unknown name|unrecognized|thinking|unsupported/i.test(
+    errorMessage
+  );
+}
+
 export async function getModelCooldownUntil(modelId: string, now: number = Date.now()): Promise<number> {
   await ensureHydrated(now);
   const until = cooldowns.get(modelId);
@@ -159,6 +170,8 @@ export async function markModelUnavailable(
     cooldownMs = OVERLOAD_COOLDOWN_MS;
   } else if (status === 404) {
     cooldownMs = NOT_FOUND_COOLDOWN_MS;
+  } else if (status === 400 && isModelConfigError(errorMessage)) {
+    cooldownMs = CONFIG_ERROR_COOLDOWN_MS;
   }
 
   if (cooldownMs <= 0) {
